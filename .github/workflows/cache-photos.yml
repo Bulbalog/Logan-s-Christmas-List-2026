@@ -2,11 +2,11 @@ name: Cache wishlist product photos
 on:
   push:
     paths:
-      - '.github/workflows/cache-photos.yml'
       - 'index.html'
   workflow_dispatch:
 permissions:
   contents: write
+  pages: write
 jobs:
   cache:
     runs-on: ubuntu-latest
@@ -33,31 +33,46 @@ jobs:
                       self.photos.append((a['src'], a['data-remote']))
           p = Photos()
           p.feed(Path('index.html').read_text())
-          for path, url in p.photos:
-              try:
-                  if urlparse(url).scheme != 'https':
-                      raise ValueError('HTTPS required')
-                  target = Path(path)
-                  target.parent.mkdir(exist_ok=True)
-                  req = Request(url, headers={'User-Agent':'Mozilla/5.0', 'Accept':'image/*'})
-                  with urlopen(req, timeout=30) as response:
-                      data = response.read(15000000)
-                  with Image.open(io.BytesIO(data)) as im:
-                      im.thumbnail((1100, 1100))
-                      if im.mode in ('RGBA', 'LA') or 'transparency' in im.info:
-                          rgba = im.convert('RGBA')
-                          bg = Image.new('RGB', rgba.size, 'white')
-                          bg.paste(rgba, mask=rgba.getchannel('A'))
-                          im = bg
-                      else:
-                          im = im.convert('RGB')
-                      im.save(target, 'JPEG', quality=90, optimize=True)
-                  print('Saved', path)
-              except Exception as e:
-                  print('Could not download', path, str(e))
+          alternatives = {
+              'assets/gift-2.jpg': [
+                  'https://jumpichiban.com/cdn/shop/files/JoJo_sBizarreAdventureSteelBallRunXrossLinkMAXFigure-GyroZeppeli.jpg?v=1775446749&width=1000',
+                  'https://jumpichiban.com/cdn/shop/files/JoJo_sBizarreAdventureSteelBallRunXrossLinkMAXFigure-GyroZeppeli.webp?v=1775446749&width=1280',
+                  'https://www.gundamplanet.com/cdn/shop/files/xrosslinkmax-figure-gyro-zeppeli-steel-ball-run-jojos-bizarre-adventure3.jpg?v=1776476193&width=1946'],
+              'assets/gift-9.jpg': [
+                  'https://jumpichiban.com/cdn/shop/files/Jojo_sBizarreAdventureSteelBallRunMometriaFigure-JohnnyJoestar_ab47d8fd-4ded-41c0-9e7d-13faaf7ae200.jpg?v=1782346435&width=2000',
+                  'https://jumpichiban.com/cdn/shop/files/Jojo_sBizarreAdventureSteelBallRunMometriaFigure-JohnnyJoestar1.jpg?v=1782346435&width=2000']
+          }
+          for path, remote in p.photos:
+              if Path(path).exists():
+                  continue
+              for url in dict.fromkeys([remote] + alternatives.get(path, [])):
+                  try:
+                      if urlparse(url).scheme != 'https':
+                          raise ValueError('HTTPS required')
+                      target = Path(path)
+                      target.parent.mkdir(exist_ok=True)
+                      req = Request(url, headers={'User-Agent':'Mozilla/5.0', 'Accept':'image/*'})
+                      with urlopen(req, timeout=12) as response:
+                          data = response.read(15000000)
+                      with Image.open(io.BytesIO(data)) as im:
+                          im.thumbnail((1100, 1100))
+                          if im.mode in ('RGBA', 'LA') or 'transparency' in im.info:
+                              rgba = im.convert('RGBA')
+                              bg = Image.new('RGB', rgba.size, 'white')
+                              bg.paste(rgba, mask=rgba.getchannel('A'))
+                              im = bg
+                          else:
+                              im = im.convert('RGB')
+                          im.save(target, 'JPEG', quality=90, optimize=True)
+                      print('Saved', path)
+                      break
+                  except Exception as e:
+                      print('Could not download', path, str(e))
           print('Cached', len(list(Path('assets').glob('gift-*.jpg'))), 'of', len(p.photos), 'photos')
           PY
       - name: Commit available images
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -d assets ]; then
             git config user.name "github-actions[bot]"
@@ -66,5 +81,6 @@ jobs:
             if ! git diff --cached --quiet; then
               git commit -m "Cache wishlist product images"
               git push
+              gh api --method POST repos/${{ github.repository }}/pages/builds || echo 'Pages build request unavailable'
             fi
           fi
