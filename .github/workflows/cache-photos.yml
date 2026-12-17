@@ -1,0 +1,70 @@
+name: Cache wishlist product photos
+on:
+  push:
+    paths:
+      - '.github/workflows/cache-photos.yml'
+      - 'index.html'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install image decoder
+        run: python -m pip install Pillow
+      - name: Save retailer photos as local JPEG files
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from urllib.parse import urlparse
+          from PIL import Image
+          import io
+          class Photos(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.photos = []
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == 'img' and a.get('data-remote') and a.get('src', '').startswith('assets/gift-'):
+                      self.photos.append((a['src'], a['data-remote']))
+          p = Photos()
+          p.feed(Path('index.html').read_text())
+          for path, url in p.photos:
+              try:
+                  if urlparse(url).scheme != 'https':
+                      raise ValueError('HTTPS required')
+                  target = Path(path)
+                  target.parent.mkdir(exist_ok=True)
+                  req = Request(url, headers={'User-Agent':'Mozilla/5.0', 'Accept':'image/*'})
+                  with urlopen(req, timeout=30) as response:
+                      data = response.read(15000000)
+                  with Image.open(io.BytesIO(data)) as im:
+                      im.thumbnail((1100, 1100))
+                      if im.mode in ('RGBA', 'LA') or 'transparency' in im.info:
+                          rgba = im.convert('RGBA')
+                          bg = Image.new('RGB', rgba.size, 'white')
+                          bg.paste(rgba, mask=rgba.getchannel('A'))
+                          im = bg
+                      else:
+                          im = im.convert('RGB')
+                      im.save(target, 'JPEG', quality=90, optimize=True)
+                  print('Saved', path)
+              except Exception as e:
+                  print('Could not download', path, str(e))
+          print('Cached', len(list(Path('assets').glob('gift-*.jpg'))), 'of', len(p.photos), 'photos')
+          PY
+      - name: Commit available images
+        run: |
+          if [ -d assets ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add assets/
+            if ! git diff --cached --quiet; then
+              git commit -m "Cache wishlist product images"
+              git push
+            fi
+          fi
